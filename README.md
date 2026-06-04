@@ -35,7 +35,7 @@ Ubuntu/Debian. Проверяет текущее состояние и дона�
 ### Вариант А — клонирование во временную папку (рекомендую)
 
 ```bash
-git clone https://github.com/<your-username>/<repo-name>.git /tmp/ubuntu-hardening
+git clone https://github.com/CherMet90/ubuntu-hardening.git /tmp/ubuntu-hardening
 cd /tmp/ubuntu-hardening
 sudo ./harden-ubuntu.sh
 ```
@@ -43,7 +43,7 @@ sudo ./harden-ubuntu.sh
 ### Вариант Б — curl (без сохранения)
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/<your-username>/<repo-name>/main/harden-ubuntu.sh | sudo bash
+curl -sSL https://raw.githubusercontent.com/CherMet90/ubuntu-hardening/main/harden-ubuntu.sh | sudo bash
 ```
 
 > **⚠️** Перед запуском через `curl | bash` всегда стоит просмотреть скрипт.
