@@ -37,6 +37,7 @@ Ubuntu/Debian. Проверяет текущее состояние и дона�
 ```bash
 git clone https://github.com/CherMet90/ubuntu-hardening.git /tmp/ubuntu-hardening
 cd /tmp/ubuntu-hardening
+sudo chmod +x /tmp/ubuntu-hardening/harden-ubuntu.sh
 sudo ./harden-ubuntu.sh
 ```
 
