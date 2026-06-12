@@ -1,0 +1,246 @@
+Для сценария “одна Ubuntu VM + один контейнер” я бы реально считал best-practice такой набор:
+
+Docker: ограничить json-file логи
+journald: жёсткий cap
+rsyslog/logrotate: не weekly, а daily + maxsize
+logrotate.timer: не daily, а hourly, иначе maxsize почти бесполезен
+Что именно я бы добавил в скрипт
+1. journald limits
+Оставить persistent journal, но жёстко ограничить:
+
+SystemMaxUse=200M
+RuntimeMaxUse=100M
+SystemKeepFree=1G
+MaxFileSec=7day
+Это хороший компромисс:
+
+логи остаются
+но не пухнут бесконтрольно
+2. rsyslog logrotate
+Заменить weekly на:
+
+daily
+rotate 7
+maxsize 20M
+compress
+delaycompress
+3. logrotate.timer → hourly
+Это важно.
+
+Без этого maxsize 20M проверится только во время запуска logrotate, а у вас по умолчанию это раз в сутки.
+То есть лог всё равно может раздуться за день.
+
+Для hardening-скрипта я бы сделал hourly по умолчанию.
+
+Что бы я менял в репозитории
+Судя по README, у вас сейчас основной файл — harden-ubuntu.sh.
+Я бы не плодил отдельные скрипты, а добавил туда ещё 3 идемпотентных блока:
+
+configure_journald_limits
+configure_rsyslog_logrotate
+configure_logrotate_timer
+И плюс обновил README.
+
+Рекомендуемые значения
+Journald
+
+Apply
+[Journal]
+SystemMaxUse=200M
+RuntimeMaxUse=100M
+SystemKeepFree=1G
+MaxFileSec=7day
+Rsyslog logrotate
+/var/log/syslog
+/var/log/mail.log
+/var/log/kern.log
+/var/log/auth.log
+/var/log/user.log
+/var/log/cron.log
+{
+        rotate 7
+        daily
+        maxsize 20M
+        missingok
+        notifempty
+        compress
+        delaycompress
+        sharedscripts
+        postrotate
+                /usr/lib/rsyslog/rsyslog-rotate
+        endscript
+}
+Logrotate timer override
+
+Apply
+[Timer]
+OnCalendar=
+OnCalendar=hourly
+AccuracySec=1m
+RandomizedDelaySec=0
+Persistent=true
+Почему именно так
+Почему не weekly
+Потому что auth.log и syslog могут распухнуть задолго до следующей ротации.
+
+Почему maxsize, а не только daily
+Потому что бывают всплески логов.
+
+Почему hourly timer
+Потому что logrotate сам по себе не daemon; он проверяет условия только когда запускается.
+
+Почему не Storage=volatile
+Потому что для сервера всё же полезно сохранить journald между перезагрузками.
+Лучше ограничить, чем отключать persistent logs совсем.
+
+Как я бы встроил это в harden-ubuntu.sh
+Ниже — не полный файл, а именно план вставки.
+
+Run
+# ... existing code ...
+
+configure_journald_limits() {
+  local dir="/etc/systemd/journald.conf.d"
+  local file="$dir/limits.conf"
+
+  mkdir -p "$dir"
+
+  cat > "$file" <<'EOF'
+[Journal]
+SystemMaxUse=200M
+RuntimeMaxUse=100M
+SystemKeepFree=1G
+MaxFileSec=7day
+EOF
+
+  echo "[FIX] journald limits configured: $file"
+  systemctl restart systemd-journald
+}
+
+configure_rsyslog_logrotate() {
+  local file="/etc/logrotate.d/rsyslog"
+
+  cat > "$file" <<'EOF'
+/var/log/syslog
+/var/log/mail.log
+/var/log/kern.log
+/var/log/auth.log
+/var/log/user.log
+/var/log/cron.log
+{
+        rotate 7
+        daily
+        maxsize 20M
+        missingok
+        notifempty
+        compress
+        delaycompress
+        sharedscripts
+        postrotate
+                /usr/lib/rsyslog/rsyslog-rotate
+        endscript
+}
+EOF
+
+  echo "[FIX] rsyslog logrotate policy updated: $file"
+}
+
+configure_logrotate_timer() {
+  local dir="/etc/systemd/system/logrotate.timer.d"
+  local file="$dir/override.conf"
+
+  mkdir -p "$dir"
+
+  cat > "$file" <<'EOF'
+[Timer]
+OnCalendar=
+OnCalendar=hourly
+AccuracySec=1m
+RandomizedDelaySec=0
+Persistent=true
+EOF
+
+  systemctl daemon-reload
+  systemctl restart logrotate.timer
+  echo "[FIX] logrotate timer configured to run hourly"
+}
+
+# ... existing code ...
+
+main() {
+  # ... existing code ...
+  configure_journald_limits
+  configure_rsyslog_logrotate
+  configure_logrotate_timer
+  # ... existing code ...
+}
+
+# ... existing code ...
+Но я бы сделал ещё лучше
+Чтобы скрипт остался в вашем стиле “идемпотентно и без лишних побочных эффектов”, лучше не просто всегда переписывать файлы, а:
+
+сначала сравнивать содержимое
+если оно уже совпадает — выводить [CHECK]
+перезапускать systemd-journald и logrotate.timer только если реально были изменения
+То есть реализация должна быть примерно через helper вида:
+
+write_if_changed
+restart_if_changed
+Что обновить в README
+Я бы дописал в README, что теперь скрипт ещё:
+
+ограничивает journald
+ужесточает ротацию rsyslog
+переводит logrotate.timer на hourly
+Пример:
+
+
+# ... existing code ...
+
+## Что делает скрипт
+
+1. Автоматические security updates
+2. Глобальное ограничение логов Docker
+3. Ограничение размера journald
+4. Безопасная ротация syslog/auth.log/kern.log
+5. Перевод logrotate на hourly-проверку
+
+# ... existing code ...
+Что я бы считал итоговой best-practice для таких инстансов
+Для “один контейнер на VM”:
+
+Docker logs: 10m x 5
+journald: 200M
+rsyslog: daily + maxsize 20M + rotate 7
+logrotate: hourly
+unattended security updates: включены
+Этого уже достаточно, чтобы сильно снизить риск “потеряли SSH из-за забитого /var/log”.
+
+Нюанс, который стоит решить заранее
+Есть два возможных подхода:
+
+Вариант A — жёстко зашить это как default
+Подходит, если репозиторий именно про opinionated hardening.
+
+Вариант B — сделать флагами
+Например:
+
+ENABLE_LOG_HARDENING=1
+ENABLE_HOURLY_LOGROTATE=1
+Если хотите более универсальный скрипт — я бы сделал флагами.
+Если это ваш личный/командный стандарт — можно и дефолтом.
+
+Моя рекомендация
+Для этого репозитория я бы выбрал:
+
+journald tuning — default
+rsyslog logrotate — default
+hourly logrotate — тоже default
+Потому что это именно hardening/operability baseline, а не экзотика.
+
+Если хотите, я могу следующим сообщением подготовить аккуратный patch-план:
+
+какие функции добавить
+как сделать идемпотентную запись файлов
+какой вывод [CHECK]/[FIX] использовать в стиле вашего скрипта.
+Если хотите, для реального внесения изменений нужно будет переключиться в Agent mode.

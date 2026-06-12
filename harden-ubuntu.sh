@@ -23,6 +23,23 @@ fix_msg()    { echo -e "${YELLOW}[FIX]${NC}  $*"; }
 skip_msg()   { echo -e "${YELLOW}[SKIP]${NC} $*"; }
 error_msg()  { echo -e "${RED}[ERROR]${NC} $*"; }
 
+# Идемпотентная запись: пишет только если содержимое отличается
+# Возвращает 0 если были изменения, 1 если уже так
+write_if_changed() {
+  local file="$1"
+  local content="$2"
+  local description="$3"
+
+  if [ -f "$file" ] && [ "$(cat "$file")" = "$content" ]; then
+    check_msg "$description уже настроен."
+    return 1
+  else
+    fix_msg "Настраиваем $description..."
+    echo "$content" > "$file"
+    return 0
+  fi
+}
+
 # ── 1. Автоматические security updates ──────────────────────────────────
 echo ""
 echo "=== Автоматические обновления безопасности ==="
@@ -103,7 +120,6 @@ if command -v docker &>/dev/null; then
   check_msg "Docker CLI обнаружен."
 else
   skip_msg "Docker не установлен – пропускаем настройку логов."
-  exit 0
 fi
 
 daemon_json="/etc/docker/daemon.json"
@@ -155,6 +171,82 @@ if [ "$current_json" != "$merged_json" ]; then
 else
   check_msg "$daemon_json уже содержит все необходимые параметры."
 fi
+
+# ── 3. Journald limits ─────────────────────────────────────────────────
+echo ""
+echo "=== Ограничение размера journald ==="
+
+configure_journald_limits() {
+  local dir="/etc/systemd/journald.conf.d"
+  local file="$dir/limits.conf"
+  mkdir -p "$dir"
+
+  local content='[Journal]
+SystemMaxUse=200M
+RuntimeMaxUse=100M
+SystemKeepFree=1G
+MaxFileSec=7day'
+
+  if write_if_changed "$file" "$content" "journald limits"; then
+    systemctl restart systemd-journald
+  fi
+}
+
+configure_rsyslog_logrotate() {
+  local file="/etc/logrotate.d/rsyslog"
+
+  local content='/var/log/syslog
+/var/log/mail.log
+/var/log/kern.log
+/var/log/auth.log
+/var/log/user.log
+/var/log/cron.log
+{
+        rotate 7
+        daily
+        maxsize 20M
+        missingok
+        notifempty
+        compress
+        delaycompress
+        sharedscripts
+        postrotate
+                /usr/lib/rsyslog/rsyslog-rotate
+        endscript
+}'
+
+  write_if_changed "$file" "$content" "rsyslog logrotate policy"
+}
+
+configure_logrotate_timer() {
+  local dir="/etc/systemd/system/logrotate.timer.d"
+  local file="$dir/override.conf"
+  mkdir -p "$dir"
+
+  local content='[Timer]
+OnCalendar=
+OnCalendar=hourly
+AccuracySec=1m
+RandomizedDelaySec=0
+Persistent=true'
+
+  if write_if_changed "$file" "$content" "logrotate hourly timer"; then
+    systemctl daemon-reload
+    systemctl restart logrotate.timer
+  fi
+}
+
+configure_journald_limits
+
+# ── 4. Rsyslog logrotate ───────────────────────────────────────────────
+echo ""
+echo "=== Безопасная ротация rsyslog ==="
+configure_rsyslog_logrotate
+
+# ── 5. Logrotate timer → hourly ───────────────────────────────────────
+echo ""
+echo "=== Перевод logrotate на hourly ==="
+configure_logrotate_timer
 
 echo ""
 echo "=== Готово ==="
